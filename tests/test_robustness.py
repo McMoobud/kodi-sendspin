@@ -291,6 +291,8 @@ class SkipDedupTest(unittest.TestCase):
         b = kodi_bridge.Bridge.__new__(kodi_bridge.Bridge)
         b._lock = threading.Lock()
         b._last_skip_path, b._last_skip_at = None, 0.0
+        b._skip_gen = b._failing_gen = None
+        b.pipeline = type("P", (), {"generation": 3, "active": True})()
         b.sent = []
         b.client = type("C", (), {"send_controller": lambda _self, a: b.sent.append(a)})()
         return b
@@ -307,6 +309,76 @@ class SkipDedupTest(unittest.TestCase):
         b._last_skip_at -= b.SKIP_DEDUP_S + 0.1  # a later press, same generation URL
         b.on_remote_skip("next", "/control/next/3")
         self.assertEqual(b.sent, ["next", "next"])
+
+    def test_failing_playback_does_not_spam_skips(self):
+        # Kodi cannot play the stream: it moves to the sentinel, we restart the same stream,
+        # it fails again... only the first one may reach Music Assistant.
+        b = self._bridge()
+        for _ in range(6):
+            b.on_remote_skip("next", "/control/next/3")
+            b._last_skip_at -= b.SKIP_DEDUP_S + 0.1
+            b._failing_gen = b.pipeline.generation  # on_kodi_ended restarted it
+        self.assertEqual(b.sent, ["next"])
+
+    def test_skip_after_new_stream_counts_again(self):
+        b = self._bridge()
+        b.on_remote_skip("next", "/control/next/3")
+        b._failing_gen = 3
+        b.pipeline.generation = 4  # MA started the next track
+        b.on_remote_skip("next", "/control/next/4")
+        self.assertEqual(b.sent, ["next", "next"])
+
+
+class RemotePauseTest(unittest.TestCase):
+    """Pausing with Kodi's remote keeps Kodi paused, so the remote's Play can resume."""
+
+    def _bridge(self):
+        b = kodi_bridge.Bridge.__new__(kodi_bridge.Bridge)
+        b._lock = threading.Lock()
+        b._user_paused = False
+        b._current_url, b._expect_stop = "http://127.0.0.1:1/stream/3.wav", False
+        b.pipeline = type("P", (), {"generation": 3, "active": True})()
+        b.sent, b.posted, b.stopped = [], [], []
+        b.client = type("C", (), {"send_controller": lambda _self, a: b.sent.append(a)})()
+        b._post = lambda fn, *a: b.posted.append((fn, a))
+        b._stop_kodi_player = lambda: b.stopped.append(True)
+        b.player = type("KP", (), {"isPlaying": lambda _s: False})()
+        b.http = type("H", (), {"broadcaster": type("BC", (), {"wait_readers_closed": lambda _s, t: True})()})()
+        return b
+
+    def _run_posted(self, b):
+        while b.posted:
+            fn, a = b.posted.pop(0)
+            fn(*a)
+
+    def test_stream_end_after_remote_pause_keeps_kodi_paused(self):
+        b = self._bridge()
+        b.on_kodi_paused()
+        self.assertEqual(b.sent, ["pause"])
+        b.pipeline.active = False  # MA ends the stream on pause
+        b.on_stream_end()
+        self._run_posted(b)
+        self.assertEqual(b.stopped, [], "Kodi must stay paused, not be stopped")
+        self.assertIsNotNone(b._current_url)
+
+    def test_remote_play_resumes_ma_without_stopping_kodi(self):
+        b = self._bridge()
+        b.on_kodi_paused()
+        b.pipeline.active = False
+        b.on_stream_end()
+        self._run_posted(b)
+        b.on_kodi_resumed()
+        self._run_posted(b)
+        self.assertEqual(b.sent, ["pause", "play"])
+        self.assertEqual(b.stopped, [], "no stop(): Kodi would run it after the new stream's play()")
+        self.assertFalse(b._user_paused)
+
+    def test_stream_end_without_remote_pause_stops_kodi(self):
+        b = self._bridge()
+        b.pipeline.active = False
+        b.on_stream_end()
+        self._run_posted(b)
+        self.assertEqual(b.stopped, [True])
 
 
 if __name__ == "__main__":

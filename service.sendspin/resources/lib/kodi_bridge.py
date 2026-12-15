@@ -165,11 +165,15 @@ class SendspinPlayer(xbmc.Player):
 
     def onPlayBackPaused(self):  # noqa: N802
         if self.bridge.is_our_item():
-            self.bridge.user_action("pause")
+            self.bridge.on_kodi_paused()
 
     def onPlayBackResumed(self):  # noqa: N802
         if self.bridge.is_our_item():
-            self.bridge.user_action("play")
+            self.bridge.on_kodi_resumed()
+
+    def onAVStarted(self):  # noqa: N802 - audio is really playing now
+        if self.bridge.is_our_item():
+            self.bridge.on_kodi_started()
 
     def onPlayBackStopped(self):  # noqa: N802
         self.bridge.on_kodi_stopped()
@@ -209,6 +213,10 @@ class Bridge(Listener):
         self._last_skip_path = None
         self._last_skip_at = 0.0
         self._last_play_call = 0.0
+        self._user_paused = False  # paused from Kodi (remote): keep Kodi paused through MA's stream end
+        self._now_playing_pending = False
+        self._skip_gen = None  # generation of the last skip forwarded from Kodi's Next/Previous
+        self._failing_gen = None  # generation Kodi ended unexpectedly (we restarted it)
         self._sync_gen, self._sync_since, self._sync_samples, self._sync_last = None, 0.0, [], 0.0
         self._sync_first = True
         self.start_lead = StartLead(self.pipeline.base_lead_us // 1000)
@@ -294,6 +302,15 @@ class Bridge(Listener):
             if path is not None and path == self._last_skip_path and now - self._last_skip_at < self.SKIP_DEDUP_S:
                 return
             self._last_skip_path, self._last_skip_at = path, now
+            # Kodi also moves to a sentinel by itself when it cannot play our stream (no audio
+            # device, decoder error). Then we restart the same stream and Kodi fails again: never
+            # let that loop turn into a string of skips in MA.
+            gen = self.pipeline.generation
+            if gen == self._skip_gen and gen == self._failing_gen:
+                log.warning("ignoring Kodi %s: Kodi keeps failing to play the stream, not a button press",
+                            action)
+                return
+            self._skip_gen = gen
         log.info("Kodi %s button -> Music Assistant", action)
         with self._lock:
             self._expect_stop = True
@@ -318,6 +335,7 @@ class Bridge(Listener):
             return
         with self._lock:
             self._current_url = url
+            self._user_paused = False
             self._expect_stop = True  # play() stops the previous item first
             self._last_play_call = time.monotonic()
         log.info("Kodi play %s", url)
@@ -335,6 +353,25 @@ class Bridge(Listener):
         else:
             self.player.play(url, self._listitem(url))
         self._output_running = True
+        self._now_playing_pending = True  # opened from onAVStarted: Kodi refuses before audio starts
+
+    NOW_PLAYING_NEVER, NOW_PLAYING_HOME, NOW_PLAYING_ALWAYS = 0, 1, 2
+
+    def _show_now_playing(self):
+        """Open Kodi's music Now Playing screen (with its on-screen controls) when music starts."""
+        mode = _setting_int("now_playing", self.NOW_PLAYING_HOME)
+        log.debug("now playing: mode=%s window=%s", mode, xbmcgui.getCurrentWindowId())
+        if mode == self.NOW_PLAYING_NEVER:
+            return
+        try:
+            if xbmc.getCondVisibility("Window.IsActive(fullscreenvideo)") or \
+                    xbmc.getCondVisibility("Window.IsActive(visualisation)"):
+                return
+            if mode == self.NOW_PLAYING_HOME and xbmcgui.getCurrentWindowId() != 10000:  # Home
+                return
+            xbmc.executebuiltin("ActivateWindow(visualisation)")
+        except RuntimeError:
+            pass
 
     def _stop_kodi_player(self):
         try:
@@ -378,6 +415,11 @@ class Bridge(Listener):
         # its own. Only fall back to Player.stop() once all readers are gone (no deadlock).
         def _end():
             with self._lock:
+                if self._user_paused:
+                    # paused with Kodi's remote: stay paused (controls stay on screen) so the
+                    # remote's Play can resume; MA ends the stream on pause.
+                    log.info("paused from Kodi - keeping Kodi paused until Play")
+                    return
                 self._current_url = None
                 self._expect_stop = True
             if self.http.broadcaster.wait_readers_closed(5.0):
@@ -421,15 +463,27 @@ class Bridge(Listener):
         if self.client:
             self.client.send_controller(command)
 
-    def _stop_is_ours(self):
-        log.debug("stop check: expect_stop=%s since_play=%.1fs", self._expect_stop,
-                  time.monotonic() - self._last_play_call)
+    def on_kodi_started(self):
+        if self._now_playing_pending:
+            self._now_playing_pending = False
+            self._show_now_playing()
+
+    def on_kodi_paused(self):
         with self._lock:
-            expected = self._expect_stop or (time.monotonic() - self._last_play_call) < 4.0
-            self._expect_stop = False
-        return expected
+            self._user_paused = True
+        self.user_action("pause")
+
+    def on_kodi_resumed(self):
+        # Paused from Kodi: MA ended the stream, so ask it to play again. Its new stream's
+        # play() replaces the paused item. (Don't stop() it first: Kodi queues stop() and it
+        # would land after that play() and cancel the new stream.)
+        with self._lock:
+            self._user_paused = False
+        self.user_action("play")
 
     def on_kodi_stopped(self):
+        with self._lock:
+            self._user_paused = False
         expected = self._stop_is_ours()
         was_running = self._output_running
         self._output_running = False
@@ -456,6 +510,7 @@ class Bridge(Listener):
         if len(self._restarts) > 5:
             log.error("Kodi keeps ending the stream - giving up until the next stream")
             return
+        self._failing_gen = self.pipeline.generation
         log.warning("Kodi ended our live stream unexpectedly - restarting playback")
         threading.Timer(0.5, self._post, args=(self._play_generation, self.pipeline.generation)).start()
 

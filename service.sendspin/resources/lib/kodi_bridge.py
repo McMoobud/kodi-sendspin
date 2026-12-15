@@ -17,9 +17,10 @@ import xbmcvfs
 
 from sendspin import __version__
 from sendspin.audio import AudioPipeline, WavStreamServer
-from sendspin.client import Listener, SendspinClient
+from sendspin.client import MODE_AUTO, MODE_LEGACY, MODE_SECURE, Listener, SendspinClient
 from sendspin.clock import ClockSync, now_us
-from sendspin.discovery import discover
+from sendspin.discovery import discover, reachable
+from sendspin.identity import Identity
 
 ADDON = xbmcaddon.Addon()
 ADDON_ID = ADDON.getAddonInfo("id")
@@ -118,11 +119,23 @@ class StartLead:
             log.debug("could not save sync state: %s", e)
 
 
-def client_id():
-    """Stable per-installation id, stored in the add-on profile folder."""
+def profile_dir():
     profile = xbmcvfs.translatePath(ADDON.getAddonInfo("profile"))
     os.makedirs(profile, exist_ok=True)
-    path = os.path.join(profile, "client_id")
+    return profile
+
+
+def identity():
+    """Keypair (the encrypted wire's client id) and pairings, in the add-on profile folder."""
+    return Identity(profile_dir())
+
+
+CONNECTION_MODES = {0: MODE_AUTO, 1: MODE_SECURE, 2: MODE_LEGACY}
+
+
+def client_id():
+    """Stable per-installation id for the legacy wire, stored in the add-on profile folder."""
+    path = os.path.join(profile_dir(), "client_id")
     try:
         with open(path) as f:
             cid = f.read().strip()
@@ -219,6 +232,8 @@ class Bridge(Listener):
         self._skip_gen = None  # generation of the last skip forwarded from Kodi's Next/Previous
         self._skip_at = 0.0  # when it was forwarded
         self._failing_gen = None  # generation Kodi ended unexpectedly (we restarted it)
+        self._refusals = 0  # in a row, reset on connect
+        self._told_refused = False
         self._sync_gen, self._sync_since, self._sync_samples, self._sync_last = None, 0.0, [], 0.0
         self._sync_first = True
         self.start_lead = StartLead(self.pipeline.base_lead_us // 1000)
@@ -233,12 +248,15 @@ class Bridge(Listener):
         self.http.start()
         self.url_prefix = "http://127.0.0.1:%d/stream/" % self.http.port
         self.ctl_prefix = "http://127.0.0.1:%d/ctl/" % self.http.port  # Next/Previous sentinels
+        ident = identity()
+        mode = CONNECTION_MODES.get(_setting_int("connection", 0), MODE_AUTO)
         self.client = SendspinClient(
             server_url, client_id(), device_name(), self.pipeline, self,
             version=__version__, product="Kodi %s" % xbmc.getInfoLabel("System.BuildVersion").split(" ")[0],
+            identity=ident, mode=mode, unpaired_access=_setting_bool("unpaired_access", True),
         )
-        log.info("starting: name=%r id=%s url=%s http=%s", self.client.name, self.client.client_id,
-                 server_url, self.url_prefix)
+        log.info("starting: name=%r id=%s legacy id=%s mode=%s url=%s http=%s", self.client.name,
+                 ident.client_id, self.client.client_id, mode, server_url, self.url_prefix)
         self.client.start()
 
     def stop(self):
@@ -402,7 +420,23 @@ class Bridge(Listener):
         return self._output_running
 
     def on_connected(self, server_name):
+        self._refusals = 0
         self._post(notify, L(30200) % server_name)
+
+    def on_refused(self, reason, legacy):
+        # In Automatic mode one refusal is expected (the client then tries the other wire).
+        self._refusals += 1
+        automatic = self.client is not None and self.client.mode == MODE_AUTO
+        if self._told_refused or (automatic and self._refusals < 2):
+            return
+        self._told_refused = True
+        self._post(notify, L(30209) if legacy else L(30210) % reason, 10000)
+
+    def on_paired(self, server_name):
+        self._post(notify, L(30207) % server_name)
+
+    def on_unpaired(self, server_name):
+        self._post(notify, L(30208) % server_name)
 
     def on_disconnected(self):
         self._post(self._stop_kodi_player)
@@ -645,5 +679,8 @@ def resolve_server_url():
         servers = []
     if servers:
         log.info("discovered %s", servers)
-        return servers[0]["url"]
+        for server in servers:
+            if reachable(server):
+                return server["url"]
+            log.info("skipping unreachable %s", server["url"])
     return None

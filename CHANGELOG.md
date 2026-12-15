@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 1.1.0, unreleased
+- Encrypted Sendspin 1.0 connection (Noise `KKpsk2_25519_ChaChaPoly_SHA256`), in pure Python with faster backends when available (`cryptography`, or OpenSSL's libcrypto)
+- Works with current Music Assistant without "Allow legacy clients"
+- Plays without pairing ("guest access"), or pair with the pairing token (Settings > Security > Show pairing token)
+- New Connection setting: Automatic (encrypted, falls back to legacy), Encrypted only, Legacy only
+- A server refusing the connection is reported once instead of reconnecting silently forever
+- Auto-discovery listens on the mDNS port, so it also finds Music Assistant through an mDNS relay on another subnet, and skips advertised servers it cannot reach (for example a container's internal address)
+- Music Assistant 2.10's UUID `group_id` is accepted (the spec asks for base64url)
+- Clock sync uses the spec's time filter and bursts of 8 time probes
+- Encrypted wire: 13-byte audio header, `output_delay_ms`, full-state metadata, `stream/clear` with `from_timestamp`
+- `tools/build_repo.py` builds a Kodi repository for your own web server, so Kodi installs and updates the add-on from it
+- Music Assistant lists the encrypted player as a new device; the old legacy entry can be removed
 - No more short gap or jump a few seconds into a track, or after a seek (#1): each device learns how early Kodi starts, and small timing corrections are absorbed gradually
 - Pausing with Kodi's remote can now be resumed with the remote (before, only Music Assistant could resume)
 - New setting: show Kodi's Now Playing screen when music starts (default: when on the home screen; never over a video)

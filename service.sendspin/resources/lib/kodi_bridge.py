@@ -159,6 +159,26 @@ def device_name():
     return "Kodi (%s)" % socket.gethostname()
 
 
+def show_token():
+    """Settings button: show the pairing token (also saved to a file, easier to copy than off a TV)."""
+    ident = identity()
+    path = os.path.join(ident.folder, "pairing_token.txt")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # a credential: owner only
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(ident.token + "\n")
+    xbmcgui.Dialog().textviewer(L(30211), L(30212) % (ident.token, path))
+
+
+def forget_pairings():
+    """Settings button: forget every pairing with a server."""
+    if xbmcgui.Dialog().yesno(ADDON.getAddonInfo("name"), L(30213)):
+        identity().forget_all()
+        xbmcgui.Dialog().notification(ADDON.getAddonInfo("name"), L(30214), ICON, 4000, False)
+
+
+SETTINGS_ACTIONS = {"show_token": show_token, "forget_pairings": forget_pairings}
+
+
 def L(string_id):
     return ADDON.getLocalizedString(string_id)
 

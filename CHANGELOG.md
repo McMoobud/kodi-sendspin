@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.1.1, 2026-12-15
+- The Show pairing token and Forget pairings buttons are handled by the running service (Kodi notification) instead of a separate script run by path, from the Kodi repository's automated review
+
 ## 1.1.0, 2026-12-15
 - Encrypted Sendspin 1.0 connection (Noise `KKpsk2_25519_ChaChaPoly_SHA256`), in pure Python with faster backends when available (`cryptography`, OpenSSL's libcrypto, or pycryptodome, which Kodi for Android bundles)
 - Works with current Music Assistant without "Allow legacy clients"

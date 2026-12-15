@@ -70,13 +70,13 @@
                 </setting>
                 <setting id="show_token" type="action" label="30021" help="30121">
                     <level>0</level>
-                    <data>RunScript(special://home/addons/service.sendspin/actions.py,show_token)</data>
+                    <data>NotifyAll(service.sendspin,show_token)</data>
                     <constraints><allowempty>true</allowempty></constraints>
                     <control type="button" format="action"><close>true</close></control>
                 </setting>
                 <setting id="forget_pairings" type="action" label="30022" help="30122">
                     <level>0</level>
-                    <data>RunScript(special://home/addons/service.sendspin/actions.py,forget_pairings)</data>
+                    <data>NotifyAll(service.sendspin,forget_pairings)</data>
                     <constraints><allowempty>true</allowempty></constraints>
                     <control type="button" format="action"><close>true</close></control>
                 </setting>

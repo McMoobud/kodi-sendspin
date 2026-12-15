@@ -1,7 +1,7 @@
 # Changelog
 
-## 1.1.0, unreleased
-- Encrypted Sendspin 1.0 connection (Noise `KKpsk2_25519_ChaChaPoly_SHA256`), in pure Python with faster backends when available (`cryptography`, or OpenSSL's libcrypto)
+## 1.1.0, 2026-12-15
+- Encrypted Sendspin 1.0 connection (Noise `KKpsk2_25519_ChaChaPoly_SHA256`), in pure Python with faster backends when available (`cryptography`, OpenSSL's libcrypto, or pycryptodome, which Kodi for Android bundles)
 - Works with current Music Assistant without "Allow legacy clients"
 - Plays without pairing ("guest access"), or pair with the pairing token (Settings > Security > Show pairing token)
 - New Connection setting: Automatic (encrypted, falls back to legacy), Encrypted only, Legacy only

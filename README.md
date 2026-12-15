@@ -127,7 +127,8 @@ Run against a live Music Assistant 2.10.4 (aiosendspin 9.1.1):
   compressed codec (FLAC/Opus) to cut bytes, then decrypt.
 - **PCM only** (16-bit, 44.1/48 kHz). FLAC would save bandwidth on Wi-Fi.
 - TV/AV receiver delay is invisible to Kodi and needs the manual trim (**Sync → Extra delay**).
-- Starting or skipping takes about 3 s (the release lead), because Kodi needs ~2.4 s of buffer before it plays.
+- Starting, resuming or skipping takes about 3-5 s, because Kodi probes the stream and needs ~2.4 s of buffer before it plays.
+- **Skipping with Kodi's remote** (Next/Previous) works, but Kodi briefly returns to the home screen while Music Assistant starts the next track. Skipping in Music Assistant is seamless.
 - Kodi's *Previous* restarts the current item if pressed more than ~3 s in (Kodi behaviour), so press it twice or use MA.
 - Music Assistant 2.10 rejects `set_static_delay` in the hello, so delay changes from MA's UI aren't advertised.
 

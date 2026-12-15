@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+- No more short gap or jump a few seconds into a track, or after a seek (#1): each device learns how early Kodi starts, and small timing corrections are absorbed gradually
+- Pausing with Kodi's remote can now be resumed with the remote (before, only Music Assistant could resume)
+- New setting: show Kodi's Now Playing screen when music starts (default: when on the home screen; never over a video)
+- If Kodi can't play the stream (for example no audio output), it no longer sends a string of skips to Music Assistant
+- Stopping in Kodi is passed to Music Assistant again, and a skip no longer restarts the old stream first
+- "No Music Assistant found" now mentions that a firewall may be blocking discovery
+- Known limitation: skipping with Kodi's remote briefly shows the home screen; skipping in Music Assistant is seamless
+
 ## 1.0.3, 2026-10-13
 - A WebSocket message split into endless empty fragments is rejected (memory could grow without limit)
 - The audio queue has a hard size limit, so far-future audio from a misbehaving server cannot exhaust memory

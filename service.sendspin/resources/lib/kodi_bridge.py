@@ -255,6 +255,8 @@ class Bridge(Listener):
             version=__version__, product="Kodi %s" % xbmc.getInfoLabel("System.BuildVersion").split(" ")[0],
             identity=ident, mode=mode, unpaired_access=_setting_bool("unpaired_access", True),
         )
+        from sendspin import crypto as _crypto  # noqa: PLC0415
+        log.info("crypto: %s", _crypto.BACKEND)
         log.info("starting: name=%r id=%s legacy id=%s mode=%s url=%s http=%s", self.client.name,
                  ident.client_id, self.client.client_id, mode, server_url, self.url_prefix)
         self.client.start()

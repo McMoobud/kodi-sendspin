@@ -459,12 +459,14 @@ def _pick_backend():
             except Exception as exc:  # noqa: BLE001 - any failure: try the next backend
                 log.debug("crypto backend %s unavailable: %s", make.__name__, exc)
                 continue
-            log.info("crypto: ChaCha20-Poly1305 via %s, X25519 %s", getattr(chosen, "name", make.__name__),
-                     "native" if _NATIVE_X25519 else "pure Python")
+            global BACKEND
+            BACKEND = "ChaCha20-Poly1305 via %s, X25519 %s" % (
+                getattr(chosen, "name", make.__name__), "native" if _NATIVE_X25519 else "pure Python")
             return chosen
-    log.info("crypto: ChaCha20-Poly1305 and X25519 in pure Python (slower on weak CPUs)")
     return _self_test(_PureChaChaPoly)
 
 
+
+BACKEND = "ChaCha20-Poly1305 and X25519 in pure Python (slower on weak CPUs)"  # logged by the service
 ChaChaPoly = _pick_backend()
 PureChaChaPoly = _PureChaChaPoly

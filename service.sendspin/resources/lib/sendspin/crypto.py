@@ -77,17 +77,55 @@ def _x25519_pure(scalar, u):
 _BASE = (9).to_bytes(32, "little")
 
 
+def _native_x25519():
+    """X25519 from `cryptography` (constant time) when it is installed, else None."""
+    try:
+        from cryptography.hazmat.primitives.asymmetric.x25519 import (  # noqa: PLC0415
+            X25519PrivateKey, X25519PublicKey)
+    except Exception:  # noqa: BLE001 - not installed / broken: use the pure code
+        return None
+
+    def shared(private, public):
+        return X25519PrivateKey.from_private_bytes(bytes(private)).exchange(
+            X25519PublicKey.from_public_bytes(bytes(public)))
+
+    def public_key(private):
+        from cryptography.hazmat.primitives import serialization  # noqa: PLC0415
+        return X25519PrivateKey.from_private_bytes(bytes(private)).public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+
+    try:  # RFC 7748 section 6.1 must match before we trust it
+        a = bytes.fromhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+        b_pub = bytes.fromhex("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")
+        if shared(a, b_pub).hex() != "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742":
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    return shared, public_key
+
+
+_NATIVE_X25519 = None if os.environ.get("SENDSPIN_CRYPTO") == "pure" else _native_x25519()
+
+
 def x25519(private, public):
     """Shared secret. Raises CryptoError for a low-order public key (all-zero result)."""
     if len(private) != 32 or len(public) != 32:
         raise CryptoError("X25519 keys are 32 bytes")
-    out = _x25519_pure(private, public)
+    if _NATIVE_X25519 is not None:
+        try:
+            out = _NATIVE_X25519[0](private, public)
+        except ValueError as exc:  # cryptography rejects an all-zero (low-order) result
+            raise CryptoError("low-order X25519 public key") from exc
+    else:
+        out = _x25519_pure(private, public)
     if out == bytes(32):
         raise CryptoError("low-order X25519 public key")
     return out
 
 
 def x25519_public(private):
+    if _NATIVE_X25519 is not None:
+        return _NATIVE_X25519[1](private)
     return _x25519_pure(private, _BASE)
 
 
@@ -247,6 +285,39 @@ def _cryptography_backend():
     return _Lib
 
 
+def _cryptodome_backend():
+    """pycryptodome's native ChaCha20-Poly1305. Kodi for Android bundles it as `Cryptodome`."""
+    try:
+        from Cryptodome.Cipher import ChaCha20_Poly1305  # noqa: PLC0415
+    except ImportError:
+        from Crypto.Cipher import ChaCha20_Poly1305  # noqa: PLC0415
+
+    class _Lib:
+        name = "pycryptodome"
+
+        def __init__(self, key):
+            self._key = bytes(key)
+
+        def encrypt(self, nonce, plaintext, ad):
+            c = ChaCha20_Poly1305.new(key=self._key, nonce=bytes(nonce))
+            c.update(ad)
+            ct, tag = c.encrypt_and_digest(bytes(plaintext))
+            return ct + tag
+
+        def decrypt(self, nonce, data, ad):
+            data = bytes(data)
+            if len(data) < 16:
+                raise CryptoError("authentication failed")
+            c = ChaCha20_Poly1305.new(key=self._key, nonce=bytes(nonce))
+            c.update(ad)
+            try:
+                return c.decrypt_and_verify(data[:-16], data[-16:])
+            except ValueError as exc:
+                raise CryptoError("authentication failed") from exc
+
+    return _Lib
+
+
 def _libcrypto_candidates():
     """Handles that may expose libcrypto symbols. Never asks macOS for its system libcrypto
     (dlopen-ing that one aborts the process); Python's own _hashlib links its bundled copy."""
@@ -382,11 +453,16 @@ def _self_test(cls):
 
 def _pick_backend():
     if os.environ.get("SENDSPIN_CRYPTO") != "pure":
-        for make in (_cryptography_backend, _libcrypto_backend):
+        for make in (_cryptography_backend, _libcrypto_backend, _cryptodome_backend):
             try:
-                return _self_test(make())
+                chosen = _self_test(make())
             except Exception as exc:  # noqa: BLE001 - any failure: try the next backend
                 log.debug("crypto backend %s unavailable: %s", make.__name__, exc)
+                continue
+            log.info("crypto: ChaCha20-Poly1305 via %s, X25519 %s", getattr(chosen, "name", make.__name__),
+                     "native" if _NATIVE_X25519 else "pure Python")
+            return chosen
+    log.info("crypto: ChaCha20-Poly1305 and X25519 in pure Python (slower on weak CPUs)")
     return _self_test(_PureChaChaPoly)
 
 

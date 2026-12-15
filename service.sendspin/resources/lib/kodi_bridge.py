@@ -422,6 +422,25 @@ class Bridge(Listener):
     def on_connected(self, server_name):
         self._refusals = 0
         self._post(notify, L(30200) % server_name)
+        if self.client is None or getattr(self.client, "_legacy_wire", True):
+            return
+        profile = profile_dir()
+        if getattr(self.client, "_psk_category", None) == "lt":
+            # paired: the copy of the pairing token (a credential) isn't needed any more
+            try:
+                os.remove(os.path.join(profile, "pairing_token.txt"))
+            except OSError:
+                pass
+        # Upgraded from the legacy wire: Music Assistant lists the encrypted player as a new
+        # device (its id is now the public key). Say so once, whatever the notification setting.
+        flag = os.path.join(profile, "secure_notice_shown")
+        if os.path.exists(os.path.join(profile, "client_id")) and not os.path.exists(flag):
+            try:
+                open(flag, "w").close()
+            except OSError:
+                return
+            self._post(lambda: xbmcgui.Dialog().notification(
+                ADDON.getAddonInfo("name"), L(30215), ICON, 15000, False))
 
     def on_refused(self, reason, legacy):
         # In Automatic mode one refusal is expected (the client then tries the other wire).

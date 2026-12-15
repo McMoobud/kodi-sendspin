@@ -674,10 +674,13 @@ class SendspinClient:
             self.listener.on_volume(self.pipeline.volume, self.pipeline.muted)
         elif name in ("set_output_delay", "set_static_delay"):
             delay = cmd.get("output_delay_ms", cmd.get("static_delay_ms"))
-            if delay is None:
+            try:
+                delay = max(-5000, min(5000, int(delay)))
+            except (TypeError, ValueError):
+                log.warning("ignoring %s with a non-numeric delay %r", name, delay)
                 return
-            self.pipeline.static_delay_us = int(delay) * 1000
-            self.listener.on_static_delay(int(delay))
+            self.pipeline.static_delay_us = delay * 1000
+            self.listener.on_static_delay(delay)
             self.send_state()
         else:
             log.debug("unhandled command %s", cmd)

@@ -221,3 +221,7 @@ msgstr ""
 msgctxt "#30214"
 msgid "Pairings removed"
 msgstr ""
+
+msgctxt "#30215"
+msgid "Now connected securely. Music Assistant lists this Kodi as a new player: add it to your groups again (the old entry can be removed)."
+msgstr ""

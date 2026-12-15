@@ -644,6 +644,9 @@ class _Handler(BaseHTTPRequestHandler):
             callback = self.server.control_callback
             if callback and action in ("next", "previous"):
                 callback(action, self.path)
+            # An error makes Kodi stop until MA's next stream starts. (A silent placeholder that
+            # keeps Kodi playing was tried: Kodi's stop of it then cancelled the new stream and
+            # moved on to the next sentinel - a second, unwanted skip.)
             try:
                 self.send_error(404)
             except OSError:

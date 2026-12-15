@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import unittest
+import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "service.sendspin", "resources", "lib"))
@@ -83,6 +84,14 @@ class AudioTests(unittest.TestCase):
 
     def tearDown(self):
         self.server.stop()
+
+    def test_skip_sentinel_reports_the_skip(self):
+        seen = []
+        self.server.set_control_callback(lambda action, path: seen.append((action, path)))
+        self.pipeline.start(FMT)
+        with self.assertRaises(urllib.error.HTTPError):
+            urllib.request.urlopen(self.server.control_url("next", self.pipeline.generation), timeout=5)
+        self.assertEqual(seen, [("next", "/ctl/next/%d.wav" % self.pipeline.generation)])
 
     def test_bad_format_rejected(self):
         for args in ((0, 2, 16), (44100, 0, 16), (44100, 2, 12)):

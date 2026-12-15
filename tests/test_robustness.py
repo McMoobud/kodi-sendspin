@@ -292,6 +292,7 @@ class SkipDedupTest(unittest.TestCase):
         b._lock = threading.Lock()
         b._last_skip_path, b._last_skip_at = None, 0.0
         b._skip_gen = b._failing_gen = None
+        b._skip_at = 0.0
         b.pipeline = type("P", (), {"generation": 3, "active": True})()
         b.sent = []
         b.client = type("C", (), {"send_controller": lambda _self, a: b.sent.append(a)})()
@@ -327,6 +328,48 @@ class SkipDedupTest(unittest.TestCase):
         b.pipeline.generation = 4  # MA started the next track
         b.on_remote_skip("next", "/control/next/4")
         self.assertEqual(b.sent, ["next", "next"])
+
+
+class SkipThenEndTest(unittest.TestCase):
+    def test_kodi_leaving_stream_for_skip_does_not_restart(self):
+        b = kodi_bridge.Bridge.__new__(kodi_bridge.Bridge)
+        b._lock = threading.Lock()
+        b._last_skip_path, b._last_skip_at, b._skip_gen, b._failing_gen = None, 0.0, None, None
+        b._skip_at, b._expect_stop, b._last_play_call, b._restarts = 0.0, False, 0.0, []
+        b._current_url, b._output_running = "http://127.0.0.1:1/stream/3.wav", True
+        b.pipeline = type("P", (), {"generation": 3, "active": True})()
+        b.client = type("C", (), {"send_controller": lambda _s, a: None})()
+        started = []
+        b._post = lambda fn, *a: started.append(fn)
+        b.on_remote_skip("next", "/ctl/next/3.wav")
+        b.on_kodi_ended()  # Kodi reports our stream ended as it moves to the sentinel
+        self.assertEqual(b._failing_gen, None, "not a failure")
+        self.assertFalse(b._output_running)
+
+
+class BridgeMethodsExistTest(unittest.TestCase):
+    """Every self.method() the Bridge calls must exist (Kodi only logs callback errors, so a
+    missing helper fails silently on a device)."""
+
+    def test_all_called_methods_exist(self):
+        import ast
+        import inspect
+        tree = ast.parse(inspect.getsource(kodi_bridge))
+        missing = []
+        for cls in (n for n in tree.body if isinstance(n, ast.ClassDef)):
+            obj = getattr(kodi_bridge, cls.name, None)
+            if obj is None:
+                continue
+            assigned = {t.attr for n in ast.walk(cls) if isinstance(n, (ast.Assign, ast.AugAssign, ast.AnnAssign))
+                        for t in (n.targets if isinstance(n, ast.Assign) else [n.target])
+                        if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "self"}
+            for n in ast.walk(cls):
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) \
+                        and isinstance(n.func.value, ast.Name) and n.func.value.id == "self":
+                    name = n.func.attr
+                    if not hasattr(obj, name) and name not in assigned:
+                        missing.append("%s.%s" % (cls.name, name))
+        self.assertEqual(sorted(set(missing)), [])
 
 
 class RemotePauseTest(unittest.TestCase):

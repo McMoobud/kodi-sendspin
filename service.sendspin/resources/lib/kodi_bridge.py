@@ -204,6 +204,7 @@ class Bridge(Listener):
         self.player = SendspinPlayer(self)
         self.client = None
         self.url_prefix = None
+        self.ctl_prefix = None
         self._current_url = None
         self._expect_stop = False
         self._lock = threading.Lock()
@@ -216,6 +217,7 @@ class Bridge(Listener):
         self._user_paused = False  # paused from Kodi (remote): keep Kodi paused through MA's stream end
         self._now_playing_pending = False
         self._skip_gen = None  # generation of the last skip forwarded from Kodi's Next/Previous
+        self._skip_at = 0.0  # when it was forwarded
         self._failing_gen = None  # generation Kodi ended unexpectedly (we restarted it)
         self._sync_gen, self._sync_since, self._sync_samples, self._sync_last = None, 0.0, [], 0.0
         self._sync_first = True
@@ -230,6 +232,7 @@ class Bridge(Listener):
         self.http.set_control_callback(self.on_remote_skip)
         self.http.start()
         self.url_prefix = "http://127.0.0.1:%d/stream/" % self.http.port
+        self.ctl_prefix = "http://127.0.0.1:%d/ctl/" % self.http.port  # Next/Previous sentinels
         self.client = SendspinClient(
             server_url, client_id(), device_name(), self.pipeline, self,
             version=__version__, product="Kodi %s" % xbmc.getInfoLabel("System.BuildVersion").split(" ")[0],
@@ -254,7 +257,10 @@ class Bridge(Listener):
 
     def other_media_playing(self):
         try:
-            return self.player.isPlaying() and not self.is_our_item()
+            if not self.player.isPlaying() or self.is_our_item():
+                return False
+            # Kodi on one of our Next/Previous sentinels is ours too, not other media.
+            return not self.player.getPlayingFile().startswith(self.ctl_prefix or "\x00")
         except RuntimeError:
             return False
 
@@ -311,6 +317,7 @@ class Bridge(Listener):
                             action)
                 return
             self._skip_gen = gen
+            self._skip_at = now
         log.info("Kodi %s button -> Music Assistant", action)
         with self._lock:
             self._expect_stop = True
@@ -481,6 +488,14 @@ class Bridge(Listener):
             self._user_paused = False
         self.user_action("play")
 
+    def _stop_is_ours(self):
+        log.debug("stop check: expect_stop=%s since_play=%.1fs", self._expect_stop,
+                  time.monotonic() - self._last_play_call)
+        with self._lock:
+            expected = self._expect_stop or (time.monotonic() - self._last_play_call) < 4.0
+            self._expect_stop = False
+        return expected
+
     def on_kodi_stopped(self):
         with self._lock:
             self._user_paused = False
@@ -497,9 +512,17 @@ class Bridge(Listener):
             with self._lock:
                 self._current_url = None
 
+    SKIP_SETTLE_S = 10.0  # after a forwarded skip, Kodi leaving our stream is expected
+
     def on_kodi_ended(self):
         """Kodi hit end-of-stream / an error on our live stream: restart, don't stop MA."""
         self._stop_is_ours()
+        if time.monotonic() - self._skip_at < self.SKIP_SETTLE_S:
+            # Kodi moved on to a Next/Previous sentinel: MA is about to start the next track.
+            # Restarting the old stream here replaced the sentinel and cost a full restart.
+            log.debug("Kodi left our stream for a skip sentinel - not restarting")
+            self._output_running = False
+            return
         self._output_running = False
         with self._lock:
             ours = self._current_url is not None

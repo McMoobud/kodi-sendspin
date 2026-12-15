@@ -1,5 +1,6 @@
 """Glue between the Sendspin client and Kodi's player / GUI."""
 
+import json
 import logging
 import os
 import queue
@@ -69,6 +70,52 @@ def _setting_int(key, default):
         return ADDON.getSettingInt(key)
     except Exception:  # noqa: BLE001
         return default
+
+
+class StartLead:
+    """Release lead learned per device, so Kodi starts in sync and needs no mid-song fix (issue #1).
+
+    Kodi starts our stream once it has a fixed amount buffered, so its start-up error is roughly
+    (its buffer + start-up time) - lead. Releasing audio that much later on the next new stream
+    cancels the error. Only ever lowers the lead (the server was told the configured lead)."""
+
+    def __init__(self, base_ms):
+        self.base_ms = int(base_ms)
+        self.offset_ms = 0.0  # <= 0: how much less lead this device needs
+        self._path = None
+        try:
+            profile = xbmcvfs.translatePath(ADDON.getAddonInfo("profile"))
+            os.makedirs(profile, exist_ok=True)
+            self._path = os.path.join(profile, "sync_state.json")
+            with open(self._path) as f:
+                data = json.load(f)
+            self.offset_ms = float(data.get("lead_offset_ms", {}).get(str(self.base_ms), 0.0))
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        self.offset_ms = max(-2500.0, min(0.0, self.offset_ms))
+
+    @property
+    def lead_us(self):
+        return int((self.base_ms + self.offset_ms) * 1000)
+
+    def learn(self, error_ms):
+        """``error_ms``: first settled Kodi error of a new stream (+ late, - early)."""
+        step = error_ms if abs(error_ms) > 250 else error_ms / 2  # small residuals are partly noise
+        new = max(-2500.0, min(0.0, self.offset_ms + step))
+        if abs(new - self.offset_ms) < 1:
+            return
+        self.offset_ms = new
+        log.info("sync: next streams start with a %d ms lead (configured %d ms)",
+                 self.base_ms + new, self.base_ms)
+        if not self._path:
+            return
+        try:
+            tmp = self._path + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump({"lead_offset_ms": {str(self.base_ms): new}}, f)
+            os.replace(tmp, self._path)
+        except OSError as e:
+            log.debug("could not save sync state: %s", e)
 
 
 def client_id():
@@ -163,6 +210,9 @@ class Bridge(Listener):
         self._last_skip_at = 0.0
         self._last_play_call = 0.0
         self._sync_gen, self._sync_since, self._sync_samples, self._sync_last = None, 0.0, [], 0.0
+        self._sync_first = True
+        self.start_lead = StartLead(self.pipeline.base_lead_us // 1000)
+        self.pipeline.next_lead_us = self.start_lead.lead_us if _setting_bool("auto_sync", True) else None
         self._queue = queue.Queue()
         self._worker_thread = threading.Thread(target=self._worker, name="sendspin-kodi", daemon=True)
 
@@ -429,6 +479,7 @@ class Bridge(Listener):
     SYNC_SETTLE_S = 3.0  # let Kodi's player settle after (re)starting
     SYNC_THRESHOLD_MS = 35.0  # Player.getTime() jitters by about ±10-15 ms
     SYNC_INTERVAL_S = 5.0
+    SYNC_MAX_SPREAD_MS = 150.0  # ignore a window whose readings disagree by more than this
 
     def _auto_sync(self):
         """Measure Kodi's output vs the Sendspin timeline and nudge it into place."""
@@ -438,6 +489,10 @@ class Bridge(Listener):
         now = time.monotonic()
         if self._sync_gen != gen:
             self._sync_gen, self._sync_since, self._sync_samples, self._sync_last = gen, now, [], 0.0
+            self._sync_first = True
+            return
+        if self.pipeline.adjust_pending:  # a correction is still waiting for a quiet moment
+            self._sync_since, self._sync_samples = now, []
             return
         if now - self._sync_since < self.SYNC_SETTLE_S:
             return
@@ -448,7 +503,14 @@ class Bridge(Listener):
         log.debug("sync: Kodi output is %+.0f ms vs timeline", err)
         if len(self._sync_samples) < 5 or now - self._sync_last < self.SYNC_INTERVAL_S:
             return
-        median = sorted(self._sync_samples)[2]
+        ordered = sorted(self._sync_samples)
+        if ordered[-1] - ordered[0] > self.SYNC_MAX_SPREAD_MS or not self.pipeline.active:
+            return  # readings still moving (Kodi starting, stream ending): don't act on them
+        median = ordered[2]
+        if self._sync_first:
+            self._sync_first = False
+            self.start_lead.learn(median)  # used from the next new stream on
+            self.pipeline.next_lead_us = self.start_lead.lead_us
         if abs(median) >= self.SYNC_THRESHOLD_MS:
             self.pipeline.adjust_output(int(median * 1000))
             self._sync_last = now

@@ -178,8 +178,8 @@ class SendspinClient:
                     "volume": int(p.volume),
                     "muted": bool(p.muted),
                     "static_delay_ms": int(p.static_delay_us // 1000),
-                    "required_lead_time_ms": int(p.lead_us // 1000) + 200,
-                    "min_buffer_ms": int(p.lead_us // 1000) + 500,
+                    "required_lead_time_ms": int(p.base_lead_us // 1000) + 200,
+                    "min_buffer_ms": int(p.base_lead_us // 1000) + 500,
                 },
             },
         })
